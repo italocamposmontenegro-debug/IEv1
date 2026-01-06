@@ -1,0 +1,585 @@
+import React, { useState, useMemo } from 'react';
+import { Upload, Search, AlertCircle, CheckCircle, Info } from 'lucide-react';
+import * as XLSX from 'xlsx';
+
+const IndicadorEgreso = () => {
+  const [notasData, setNotasData] = useState(null);
+  const [mallaData, setMallaData] = useState(null);
+  const [criticidadData, setCriticidadData] = useState(null);
+  const [selectedRut, setSelectedRut] = useState('');
+  const [demografia, setDemografia] = useState({
+    genero: '',
+    ciudad: '',
+    colegio: ''
+  });
+  const [resultado, setResultado] = useState(null);
+  const [error, setError] = useState('');
+
+  // Cargar archivo Excel de notas
+  const handleNotasUpload = async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    
+    try {
+      const data = await file.arrayBuffer();
+      const workbook = XLSX.read(data);
+      const worksheet = workbook.Sheets[workbook.SheetNames[0]];
+      const jsonData = XLSX.utils.sheet_to_json(worksheet);
+      setNotasData(jsonData);
+      setError('');
+    } catch (err) {
+      setError('Error al cargar archivo de notas: ' + err.message);
+    }
+  };
+
+  // Cargar JSON de malla curricular
+  const handleMallaUpload = async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    
+    try {
+      const text = await file.text();
+      const json = JSON.parse(text);
+      setMallaData(json);
+      setError('');
+    } catch (err) {
+      setError('Error al cargar malla curricular: ' + err.message);
+    }
+  };
+
+  // Cargar JSON de criticidad
+  const handleCriticidadUpload = async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    
+    try {
+      const text = await file.text();
+      const json = JSON.parse(text);
+      setCriticidadData(json);
+      setError('');
+    } catch (err) {
+      setError('Error al cargar criticidad: ' + err.message);
+    }
+  };
+
+  // Normalizar texto para comparaciones
+  const normalizeText = (text) => {
+    if (!text) return '';
+    return text.toString().trim().toUpperCase()
+      .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+      .replace(/\s+/g, ' ');
+  };
+
+  // Función para obtener puntaje de criticidad
+  const getCriticidadScore = (asignatura) => {
+    if (!criticidadData) return 1;
+    
+    const normalized = normalizeText(asignatura);
+    let criticidadInfo = null;
+    
+    // Buscar por nombre normalizado
+    for (const key in criticidadData) {
+      if (normalizeText(key) === normalized) {
+        criticidadInfo = criticidadData[key];
+        break;
+      }
+    }
+    
+    if (!criticidadInfo) return 1;
+    
+    // Prioridad: intento4 > intento3 > intento2
+    let valor = null;
+    if (criticidadInfo.intento4 !== undefined) valor = criticidadInfo.intento4;
+    else if (criticidadInfo.Porcentaje_4 !== undefined) valor = criticidadInfo.Porcentaje_4;
+    else if (criticidadInfo.intento3 !== undefined) valor = criticidadInfo.intento3;
+    else if (criticidadInfo.Porcentaje_3 !== undefined) valor = criticidadInfo.Porcentaje_3;
+    else if (criticidadInfo.intento2 !== undefined) valor = criticidadInfo.intento2;
+    else if (criticidadInfo.Porcentaje_2 !== undefined) valor = criticidadInfo.Porcentaje_2;
+    
+    // Si hay categoría directa
+    if (criticidadInfo.Categoria) {
+      const cat = normalizeText(criticidadInfo.Categoria);
+      if (cat.includes('BAJA')) return 1;
+      if (cat.includes('MEDIA-ALTA') || cat.includes('MEDIA ALTA')) return 3;
+      if (cat.includes('MEDIA')) return 2;
+      if (cat.includes('ALTA')) return 5;
+    }
+    
+    // Convertir porcentaje a score 1-5
+    if (valor !== null) {
+      if (valor < 5) return 1;
+      if (valor < 10) return 2;
+      if (valor < 20) return 3;
+      if (valor < 30) return 4;
+      return 5;
+    }
+    
+    return 1;
+  };
+
+  // Obtener semestre de una asignatura desde la malla
+  const getSemestreAsignatura = (asignatura) => {
+    if (!mallaData || !mallaData.semestres) return null;
+    
+    const normalized = normalizeText(asignatura);
+    
+    for (const sem of mallaData.semestres) {
+      for (const asig of sem.asignaturas || []) {
+        const nombreMalla = normalizeText(asig.nombre || asig.ASIGNATURA);
+        const codigoMalla = normalizeText(asig.codigo || asig.CODIGO);
+        
+        if (nombreMalla === normalized || codigoMalla === normalized) {
+          return sem.semestre;
+        }
+      }
+    }
+    
+    return null;
+  };
+
+  // Calcular indicadores
+  const calcularIndicadores = () => {
+    if (!notasData || !selectedRut) {
+      setError('Faltan datos: archivo de notas y RUT del estudiante');
+      return;
+    }
+
+    try {
+      // Filtrar datos del estudiante
+      const datosEstudiante = notasData.filter(row => {
+        const rut = row.RUT || row.rut || '';
+        return normalizeText(rut) === normalizeText(selectedRut);
+      });
+
+      if (datosEstudiante.length === 0) {
+        setError('No se encontraron registros para el RUT: ' + selectedRut);
+        return;
+      }
+
+      const cursosTotales = datosEstudiante.length;
+
+      // 1. Tasa de aprobación
+      const cursosAprobados = datosEstudiante.filter(row => {
+        const estado = normalizeText(row.ESTADO || row.estado || '');
+        return estado === 'APROBADO';
+      }).length;
+      const tasaAprobacion = cursosAprobados / cursosTotales;
+
+      // 2. Rendimiento académico
+      const notasValidas = datosEstudiante
+        .map(row => parseFloat(row.NOTA || row.nota))
+        .filter(n => !isNaN(n) && n > 0);
+      const promedioNotas = notasValidas.length > 0 
+        ? notasValidas.reduce((a, b) => a + b, 0) / notasValidas.length 
+        : 0;
+      const rendimiento = promedioNotas / 7;
+
+      // 3. Permanencia
+      const periodos = datosEstudiante
+        .map(row => {
+          const periodo = (row.PERIODO || row.periodo || '').toString();
+          return parseInt(periodo.substring(0, 4));
+        })
+        .filter(y => !isNaN(y));
+      
+      const anioMin = Math.min(...periodos);
+      const anioMax = Math.max(...periodos);
+      const aniosPermanencia = anioMax - anioMin + 1;
+      const permanencia = Math.max(0, Math.min(1, 1 - aniosPermanencia / 5));
+
+      // 4. Repetición de ramos
+      const intentosPorAsignatura = {};
+      datosEstudiante.forEach(row => {
+        const asig = normalizeText(row.ASIGNATURA || row.asignatura || '');
+        intentosPorAsignatura[asig] = (intentosPorAsignatura[asig] || 0) + 1;
+      });
+      
+      const sumaRepeticiones = Object.values(intentosPorAsignatura)
+        .reduce((sum, intentos) => sum + Math.max(0, intentos - 1), 0);
+      const repeticion = Math.max(0, Math.min(1, 1 - sumaRepeticiones / cursosTotales));
+
+      // 5. Criticidad
+      let sumaCriticidad = 0;
+      datosEstudiante.forEach(row => {
+        const asig = row.ASIGNATURA || row.asignatura || '';
+        const score = getCriticidadScore(asig);
+        sumaCriticidad += score;
+      });
+      const criticidad = sumaCriticidad / (5 * cursosTotales);
+
+      // 6. Relevancia de semestre
+      const semestres = datosEstudiante
+        .map(row => getSemestreAsignatura(row.ASIGNATURA || row.asignatura))
+        .filter(s => s !== null);
+      
+      const ultimoSemestre = semestres.length > 0 ? Math.max(...semestres) : 1;
+      const maxSemestre = mallaData?.semestres_totales || 10;
+      const relevanciaSemestre = ultimoSemestre / maxSemestre;
+
+      // 7. Índice demográfico
+      const G = (demografia.genero === 'Mujer' || demografia.genero === 'Otro') ? 1 : 0;
+      const C = (normalizeText(demografia.ciudad) !== 'SANTIAGO' && demografia.ciudad) ? 1 : 0;
+      const L = (demografia.colegio === 'Público') ? 1 : 0;
+      const indiceDemografico = (G + C + L) / 3;
+
+      // Indicador final
+      const indicadorFinal = 100 * (
+        0.25 * tasaAprobacion +
+        0.20 * rendimiento +
+        0.20 * permanencia +
+        0.10 * repeticion +
+        0.10 * criticidad +
+        0.10 * relevanciaSemestre +
+        0.05 * indiceDemografico
+      );
+
+      // Clasificación
+      let nivel = 'Bajo';
+      if (indicadorFinal >= 80) nivel = 'Alto';
+      else if (indicadorFinal >= 60) nivel = 'Medio';
+
+      // Detalles por asignatura
+      const detallesAsignaturas = Object.entries(intentosPorAsignatura).map(([asig, intentos]) => {
+        const notasAsig = datosEstudiante
+          .filter(row => normalizeText(row.ASIGNATURA || row.asignatura) === asig)
+          .map(row => parseFloat(row.NOTA || row.nota))
+          .filter(n => !isNaN(n));
+        
+        const promedioAsig = notasAsig.length > 0
+          ? notasAsig.reduce((a, b) => a + b, 0) / notasAsig.length
+          : 0;
+        
+        return {
+          asignatura: asig,
+          intentos,
+          promedioNota: promedioAsig.toFixed(2),
+          criticidadScore: getCriticidadScore(asig),
+          semestre: getSemestreAsignatura(asig) || 'N/A'
+        };
+      });
+
+      setResultado({
+        rut: selectedRut,
+        subindicadores: {
+          tasaAprobacion: { valor: tasaAprobacion, porcentaje: (tasaAprobacion * 100).toFixed(2) },
+          rendimiento: { valor: rendimiento, porcentaje: (rendimiento * 100).toFixed(2) },
+          permanencia: { valor: permanencia, porcentaje: (permanencia * 100).toFixed(2) },
+          repeticion: { valor: repeticion, porcentaje: (repeticion * 100).toFixed(2) },
+          criticidad: { valor: criticidad, porcentaje: (criticidad * 100).toFixed(2) },
+          relevanciaSemestre: { valor: relevanciaSemestre, porcentaje: (relevanciaSemestre * 100).toFixed(2) },
+          indiceDemografico: { valor: indiceDemografico, porcentaje: (indiceDemografico * 100).toFixed(2) }
+        },
+        indicadorFinal: indicadorFinal.toFixed(2),
+        nivel,
+        metadata: {
+          cursosTotales,
+          cursosAprobados,
+          promedioNotas: promedioNotas.toFixed(2),
+          aniosPermanencia,
+          demografia: {
+            genero: demografia.genero,
+            ciudad: demografia.ciudad,
+            colegio: demografia.colegio,
+            valores: { G, C, L }
+          }
+        },
+        detallesAsignaturas: detallesAsignaturas.sort((a, b) => b.intentos - a.intentos)
+      });
+      
+      setError('');
+    } catch (err) {
+      setError('Error al calcular indicadores: ' + err.message);
+    }
+  };
+
+  // Obtener lista de RUTs únicos
+  const rutsList = useMemo(() => {
+    if (!notasData) return [];
+    const ruts = [...new Set(notasData.map(row => row.RUT || row.rut).filter(Boolean))];
+    return ruts.sort();
+  }, [notasData]);
+
+  return (
+    <div className="min-h-screen bg-gradient-to-br from-blue-50 to-indigo-100 p-6">
+      <div className="max-w-7xl mx-auto">
+        <div className="bg-white rounded-lg shadow-xl p-8 mb-6">
+          <h1 className="text-3xl font-bold text-indigo-900 mb-2">
+            Indicador de Egreso Kinesiología UVM
+          </h1>
+          <p className="text-gray-600 mb-6">
+            Sistema de evaluación académica integral con 7 subindicadores ponderados
+          </p>
+
+          {/* Sección de carga de archivos */}
+          <div className="grid md:grid-cols-3 gap-4 mb-8">
+            <div className="border-2 border-dashed border-gray-300 rounded-lg p-4 hover:border-indigo-400 transition">
+              <label className="cursor-pointer block">
+                <Upload className="mx-auto mb-2 text-indigo-600" size={32} />
+                <span className="text-sm font-medium text-gray-700 block text-center mb-2">
+                  Notas Académicas (.xlsx)
+                </span>
+                <input type="file" accept=".xlsx,.xls" onChange={handleNotasUpload} className="hidden" />
+                {notasData && (
+                  <div className="flex items-center justify-center text-green-600 text-xs">
+                    <CheckCircle size={16} className="mr-1" />
+                    {notasData.length} registros
+                  </div>
+                )}
+              </label>
+            </div>
+
+            <div className="border-2 border-dashed border-gray-300 rounded-lg p-4 hover:border-indigo-400 transition">
+              <label className="cursor-pointer block">
+                <Upload className="mx-auto mb-2 text-indigo-600" size={32} />
+                <span className="text-sm font-medium text-gray-700 block text-center mb-2">
+                  Malla Curricular (.json)
+                </span>
+                <input type="file" accept=".json" onChange={handleMallaUpload} className="hidden" />
+                {mallaData && (
+                  <div className="flex items-center justify-center text-green-600 text-xs">
+                    <CheckCircle size={16} className="mr-1" />
+                    {mallaData.semestres?.length || 0} semestres
+                  </div>
+                )}
+              </label>
+            </div>
+
+            <div className="border-2 border-dashed border-gray-300 rounded-lg p-4 hover:border-indigo-400 transition">
+              <label className="cursor-pointer block">
+                <Upload className="mx-auto mb-2 text-indigo-600" size={32} />
+                <span className="text-sm font-medium text-gray-700 block text-center mb-2">
+                  Criticidad (.json)
+                </span>
+                <input type="file" accept=".json" onChange={handleCriticidadUpload} className="hidden" />
+                {criticidadData && (
+                  <div className="flex items-center justify-center text-green-600 text-xs">
+                    <CheckCircle size={16} className="mr-1" />
+                    {Object.keys(criticidadData).length} asignaturas
+                  </div>
+                )}
+              </label>
+            </div>
+          </div>
+
+          {/* Selección de estudiante y demografía */}
+          {notasData && (
+            <div className="bg-gray-50 rounded-lg p-6 mb-6">
+              <h2 className="text-xl font-semibold text-gray-800 mb-4">Datos del Estudiante</h2>
+              
+              <div className="grid md:grid-cols-2 gap-6">
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-2">
+                    RUT del Estudiante
+                  </label>
+                  <select
+                    value={selectedRut}
+                    onChange={(e) => setSelectedRut(e.target.value)}
+                    className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-transparent"
+                  >
+                    <option value="">Seleccione un RUT</option>
+                    {rutsList.map(rut => (
+                      <option key={rut} value={rut}>{rut}</option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-2">
+                    Género
+                  </label>
+                  <select
+                    value={demografia.genero}
+                    onChange={(e) => setDemografia({...demografia, genero: e.target.value})}
+                    className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500"
+                  >
+                    <option value="">Seleccione</option>
+                    <option value="Mujer">Mujer</option>
+                    <option value="Hombre">Hombre</option>
+                    <option value="Otro">Otro</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-2">
+                    Ciudad de Origen
+                  </label>
+                  <input
+                    type="text"
+                    value={demografia.ciudad}
+                    onChange={(e) => setDemografia({...demografia, ciudad: e.target.value})}
+                    placeholder="Ej: Santiago, Valparaíso"
+                    className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-2">
+                    Tipo de Colegio
+                  </label>
+                  <select
+                    value={demografia.colegio}
+                    onChange={(e) => setDemografia({...demografia, colegio: e.target.value})}
+                    className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500"
+                  >
+                    <option value="">Seleccione</option>
+                    <option value="Público">Público</option>
+                    <option value="Privado">Privado</option>
+                  </select>
+                </div>
+              </div>
+
+              <button
+                onClick={calcularIndicadores}
+                disabled={!selectedRut}
+                className="mt-6 w-full bg-indigo-600 text-white py-3 px-6 rounded-lg font-semibold hover:bg-indigo-700 disabled:bg-gray-400 disabled:cursor-not-allowed transition flex items-center justify-center"
+              >
+                <Search className="mr-2" size={20} />
+                Calcular Indicador de Egreso
+              </button>
+            </div>
+          )}
+
+          {/* Mensajes de error */}
+          {error && (
+            <div className="bg-red-50 border border-red-200 rounded-lg p-4 mb-6 flex items-start">
+              <AlertCircle className="text-red-600 mr-3 flex-shrink-0" size={20} />
+              <span className="text-red-800">{error}</span>
+            </div>
+          )}
+
+          {/* Resultados */}
+          {resultado && (
+            <div className="space-y-6">
+              {/* Indicador principal */}
+              <div className="bg-gradient-to-r from-indigo-500 to-purple-600 rounded-lg p-8 text-white">
+                <div className="text-center">
+                  <h3 className="text-lg font-medium mb-2">Indicador Final de Egreso</h3>
+                  <div className="text-6xl font-bold mb-3">{resultado.indicadorFinal}%</div>
+                  <div className={`inline-block px-6 py-2 rounded-full text-lg font-semibold ${
+                    resultado.nivel === 'Alto' ? 'bg-green-500' :
+                    resultado.nivel === 'Medio' ? 'bg-yellow-500' : 'bg-red-500'
+                  }`}>
+                    Nivel: {resultado.nivel}
+                  </div>
+                </div>
+              </div>
+
+              {/* Subindicadores */}
+              <div className="bg-white border border-gray-200 rounded-lg p-6">
+                <h3 className="text-xl font-semibold text-gray-800 mb-4">Subindicadores (0-100)</h3>
+                <div className="grid md:grid-cols-2 gap-4">
+                  {Object.entries(resultado.subindicadores).map(([key, data]) => {
+                    const nombres = {
+                      tasaAprobacion: 'Tasa de Aprobación (25%)',
+                      rendimiento: 'Rendimiento Académico (20%)',
+                      permanencia: 'Permanencia (20%)',
+                      repeticion: 'Repetición de Ramos (10%)',
+                      criticidad: 'Criticidad (10%)',
+                      relevanciaSemestre: 'Relevancia Semestre (10%)',
+                      indiceDemografico: 'Índice Demográfico (5%)'
+                    };
+                    
+                    return (
+                      <div key={key} className="bg-gray-50 rounded-lg p-4">
+                        <div className="text-sm font-medium text-gray-600 mb-1">{nombres[key]}</div>
+                        <div className="text-2xl font-bold text-indigo-600">{data.porcentaje}%</div>
+                        <div className="text-xs text-gray-500">Valor normalizado: {data.valor.toFixed(3)}</div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Metadata */}
+              <div className="bg-blue-50 border border-blue-200 rounded-lg p-6">
+                <h3 className="text-lg font-semibold text-gray-800 mb-3 flex items-center">
+                  <Info className="mr-2 text-blue-600" size={20} />
+                  Información Adicional
+                </h3>
+                <div className="grid md:grid-cols-3 gap-4 text-sm">
+                  <div>
+                    <span className="font-medium">Cursos totales:</span> {resultado.metadata.cursosTotales}
+                  </div>
+                  <div>
+                    <span className="font-medium">Cursos aprobados:</span> {resultado.metadata.cursosAprobados}
+                  </div>
+                  <div>
+                    <span className="font-medium">Promedio notas:</span> {resultado.metadata.promedioNotas}
+                  </div>
+                  <div>
+                    <span className="font-medium">Años permanencia:</span> {resultado.metadata.aniosPermanencia}
+                  </div>
+                  <div>
+                    <span className="font-medium">Demografía (G,C,L):</span> ({resultado.metadata.demografia.valores.G}, {resultado.metadata.demografia.valores.C}, {resultado.metadata.demografia.valores.L})
+                  </div>
+                </div>
+              </div>
+
+              {/* Detalle por asignatura */}
+              {resultado.detallesAsignaturas.length > 0 && (
+                <div className="bg-white border border-gray-200 rounded-lg p-6">
+                  <h3 className="text-lg font-semibold text-gray-800 mb-4">Detalle por Asignatura</h3>
+                  <div className="overflow-x-auto">
+                    <table className="min-w-full text-sm">
+                      <thead className="bg-gray-100">
+                        <tr>
+                          <th className="px-4 py-2 text-left font-medium text-gray-700">Asignatura</th>
+                          <th className="px-4 py-2 text-center font-medium text-gray-700">Intentos</th>
+                          <th className="px-4 py-2 text-center font-medium text-gray-700">Promedio</th>
+                          <th className="px-4 py-2 text-center font-medium text-gray-700">Criticidad</th>
+                          <th className="px-4 py-2 text-center font-medium text-gray-700">Semestre</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {resultado.detallesAsignaturas.slice(0, 15).map((asig, idx) => (
+                          <tr key={idx} className="border-t border-gray-200 hover:bg-gray-50">
+                            <td className="px-4 py-2">{asig.asignatura}</td>
+                            <td className="px-4 py-2 text-center">
+                              <span className={`px-2 py-1 rounded ${asig.intentos > 1 ? 'bg-yellow-100 text-yellow-800' : 'bg-green-100 text-green-800'}`}>
+                                {asig.intentos}
+                              </span>
+                            </td>
+                            <td className="px-4 py-2 text-center">{asig.promedioNota}</td>
+                            <td className="px-4 py-2 text-center">
+                              <span className={`px-2 py-1 rounded ${
+                                asig.criticidadScore >= 4 ? 'bg-red-100 text-red-800' :
+                                asig.criticidadScore >= 3 ? 'bg-orange-100 text-orange-800' :
+                                'bg-green-100 text-green-800'
+                              }`}>
+                                {asig.criticidadScore}
+                              </span>
+                            </td>
+                            <td className="px-4 py-2 text-center">{asig.semestre}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                    {resultado.detallesAsignaturas.length > 15 && (
+                      <p className="text-center text-gray-500 mt-2 text-xs">
+                        Mostrando 15 de {resultado.detallesAsignaturas.length} asignaturas
+                      </p>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Footer con instrucciones */}
+        <div className="bg-white rounded-lg shadow-md p-6 text-sm text-gray-600">
+          <h4 className="font-semibold text-gray-800 mb-2">Instrucciones de uso:</h4>
+          <ol className="list-decimal list-inside space-y-1">
+            <li>Cargue el archivo Excel con las notas académicas (2018-2025)</li>
+            <li>Cargue el JSON de la malla curricular (opcional, mejora cálculo de relevancia)</li>
+            <li>Cargue el JSON de criticidad histórica (opcional, mejora cálculo de criticidad)</li>
+            <li>Seleccione el RUT del estudiante y complete los datos demográficos</li>
+            <li>Presione "Calcular" para obtener el Indicador de Egreso con sus 7 componentes</li>
+          </ol>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export default IndicadorEgreso;
